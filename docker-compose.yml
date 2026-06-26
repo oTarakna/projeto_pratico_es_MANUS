@@ -1,0 +1,291 @@
+version: '3.9'
+
+# SeuPix — Infraestrutura completa de desenvolvimento local
+# Inclui todos os microsserviços, bancos de dados e serviços de suporte
+
+services:
+
+  # ============================================================
+  # Banco de Dados PostgreSQL
+  # ============================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: seupix-postgres
+    environment:
+      POSTGRES_USER: seupix
+      POSTGRES_PASSWORD: seupix_dev_pass
+      POSTGRES_MULTIPLE_DATABASES: |
+        seupix_auth,seupix_account,seupix_pix,seupix_assisted,seupix_support
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U seupix"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # RabbitMQ — Mensageria entre microsserviços
+  # ============================================================
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: seupix-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: seupix
+      RABBITMQ_DEFAULT_PASS: seupix_dev_pass
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Keycloak — Autenticação e Autorização (US01, US02, US09)
+  # ============================================================
+  keycloak:
+    image: quay.io/keycloak/keycloak:23.0
+    container_name: seupix-keycloak
+    command: start-dev --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/seupix_auth
+      KC_DB_USERNAME: seupix
+      KC_DB_PASSWORD: seupix_dev_pass
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin_dev_pass
+    ports:
+      - "8180:8080"
+    volumes:
+      - ./infra/keycloak/seupix-realm.json:/opt/keycloak/data/import/seupix-realm.json
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Kong API Gateway
+  # ============================================================
+  kong:
+    image: kong:3.5-alpine
+    container_name: seupix-kong
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /etc/kong/kong.yml
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+    ports:
+      - "8080:8000"   # Proxy
+      - "8001:8001"   # Admin API
+    volumes:
+      - ./infra/kong/kong.yml:/etc/kong/kong.yml
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Microsserviço: Auth Service (US01, US02, US03, US09)
+  # ============================================================
+  auth-service:
+    build:
+      context: ./backend/auth-service
+      dockerfile: Dockerfile
+    container_name: seupix-auth-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/seupix_auth
+      SPRING_DATASOURCE_USERNAME: seupix
+      SPRING_DATASOURCE_PASSWORD: seupix_dev_pass
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: seupix
+      SPRING_RABBITMQ_PASSWORD: seupix_dev_pass
+      JWT_SECRET: seupix-jwt-secret-dev-key-minimum-256-bits-long
+      KEYCLOAK_URL: http://keycloak:8080
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Microsserviço: Account Service (US01, US03, US10-US18)
+  # ============================================================
+  account-service:
+    build:
+      context: ./backend/account-service
+      dockerfile: Dockerfile
+    container_name: seupix-account-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/seupix_account
+      SPRING_DATASOURCE_USERNAME: seupix
+      SPRING_DATASOURCE_PASSWORD: seupix_dev_pass
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: seupix
+      SPRING_RABBITMQ_PASSWORD: seupix_dev_pass
+      AUTH_SERVICE_URL: http://auth-service:8080
+    ports:
+      - "8082:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Microsserviço: Pix Service (US05-US07, US13-US17)
+  # ============================================================
+  pix-service:
+    build:
+      context: ./backend/pix-service
+      dockerfile: Dockerfile
+    container_name: seupix-pix-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/seupix_pix
+      SPRING_DATASOURCE_USERNAME: seupix
+      SPRING_DATASOURCE_PASSWORD: seupix_dev_pass
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: seupix
+      SPRING_RABBITMQ_PASSWORD: seupix_dev_pass
+      ANTIFRAUDE_SERVICE_URL: http://antifraude:8090
+      BACEN_DICT_URL: https://bacen.gov.br/api/pix/dict/v1
+    ports:
+      - "8083:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      antifraude:
+        condition: service_healthy
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Microsserviço: Assisted Account Service (US19-US31)
+  # ============================================================
+  assisted-account-service:
+    build:
+      context: ./backend/assisted-account-service
+      dockerfile: Dockerfile
+    container_name: seupix-assisted-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/seupix_assisted
+      SPRING_DATASOURCE_USERNAME: seupix
+      SPRING_DATASOURCE_PASSWORD: seupix_dev_pass
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: seupix
+      SPRING_RABBITMQ_PASSWORD: seupix_dev_pass
+      PIX_SERVICE_URL: http://pix-service:8080
+    ports:
+      - "8084:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Microsserviço: Support Service (US08, US09, US34)
+  # ============================================================
+  support-service:
+    build:
+      context: ./backend/support-service
+      dockerfile: Dockerfile
+    container_name: seupix-support-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/seupix_support
+      SPRING_DATASOURCE_USERNAME: seupix
+      SPRING_DATASOURCE_PASSWORD: seupix_dev_pass
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: seupix
+      SPRING_RABBITMQ_PASSWORD: seupix_dev_pass
+    ports:
+      - "8085:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Motor Antifraude Python (US14)
+  # ============================================================
+  antifraude:
+    build:
+      context: ./antifraude
+      dockerfile: Dockerfile
+    container_name: seupix-antifraude
+    environment:
+      DATABASE_URL: postgresql://seupix:seupix_dev_pass@postgres:5432/seupix_pix
+    ports:
+      - "8090:8090"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - seupix-network
+
+  # ============================================================
+  # Prometheus + Grafana — Observabilidade
+  # ============================================================
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: seupix-prometheus
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - seupix-network
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: seupix-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin_dev_pass
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - seupix-network
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  seupix-network:
+    driver: bridge

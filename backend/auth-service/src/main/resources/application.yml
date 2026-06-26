@@ -1,0 +1,82 @@
+server:
+  port: 8081
+  servlet:
+    context-path: /api/auth
+
+spring:
+  application:
+    name: auth-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/seupix_auth}
+    username: ${DB_USERNAME:seupix}
+    password: ${DB_PASSWORD:seupix123}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASS:guest}
+
+# JWT Configuration
+jwt:
+  secret: ${JWT_SECRET:seupix-super-secret-key-2024-must-be-256-bits-long}
+  expiration: ${JWT_EXPIRATION:86400000}  # 24 horas em ms
+  refresh-expiration: ${JWT_REFRESH_EXPIRATION:604800000}  # 7 dias em ms
+
+# Keycloak
+keycloak:
+  auth-server-url: ${KEYCLOAK_URL:http://localhost:8080/auth}
+  realm: ${KEYCLOAK_REALM:seupix}
+  resource: ${KEYCLOAK_CLIENT:auth-service}
+  credentials:
+    secret: ${KEYCLOAK_SECRET:seupix-client-secret}
+
+# Segurança - US02, US03, US27, US33
+security:
+  max-login-attempts: 5
+  lockout-duration-minutes: 15
+  biometric-enabled: true
+  mfa-required-roles:
+    - SUPPORT_SPECIALIST
+  limit-increase-window-hours: 48
+
+# RabbitMQ Queues
+rabbitmq:
+  queues:
+    auth-events: auth.events
+    audit-log: audit.log
+    notification: notification.queue
+
+# Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+
+# Springdoc
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+logging:
+  level:
+    com.seupix.auth: DEBUG
+    org.springframework.security: INFO
